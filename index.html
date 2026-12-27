@@ -5,7 +5,7 @@ const board=document.querySelector('#board'),world=document.querySelector('#worl
 const sb=createClient("https://eehlbxdhwngmbqzghjyw.supabase.co","sb_publishable_Omx3bq6YY4zEjQq3iB4xEg_GU3Ef6pt");
 let user=null,boardId=null,revision=0,timer=null,dirty=0,saving=false,ready=false,epoch=0;
 const status=document.querySelector('#status'),auth=document.querySelector('#auth'),saveBtn=document.querySelector('#cloudSave'),loadBtn=document.querySelector('#cloudLoad');
-function msg(s){status.textContent=s}
+function msg(s){status.textContent=s}function baselineKey(){return 'boardspace-sync-'+user.id}function rememberSync(doc){localStorage.setItem(baselineKey(),JSON.stringify(doc))}
 function validate(d){return d&&Array.isArray(d.nodes)&&Array.isArray(d.edges)}
 function applyDoc(d){if(!validate(d))throw Error('Повреждённая доска');data=d;localStorage.setItem('boardspace-v1',JSON.stringify(data));selected=[];render()}
 function scheduleCloudSave(){dirty++;if(!ready||!user||!boardId)return;clearTimeout(timer);msg('Есть несохранённые изменения');timer=setTimeout(()=>cloudSave().catch(e=>msg('Ошибка: '+e.message)),1800)}
@@ -18,7 +18,7 @@ async function cloudSave(){
   if(res.error)throw res.error;
   if(e!==epoch)return;
   if(!res.data?.length){ready=false;throw Error('Конфликт версий. Скопируй локальную доску через экспорт и загрузи облачную заново.')}
-  boardId=res.data[0].id;revision=res.data[0].revision;
+  boardId=res.data[0].id;revision=res.data[0].revision;rememberSync(snapshot);
   if(dirty!==version){msg('Есть новые изменения');clearTimeout(timer);timer=setTimeout(()=>cloudSave().catch(e=>msg('Ошибка: '+e.message)),1800)}else msg('Сохранено в облаке');
  }finally{saving=false}
 }
@@ -28,9 +28,15 @@ async function cloudLoad(){
  if(error)throw error;if(e!==epoch)return;
  if(rows.length){
   if(!validate(rows[0].document))throw Error('Некорректные данные в облаке');
-  if(localStorage.getItem('boardspace-v1')&&JSON.stringify(data)!==JSON.stringify(rows[0].document)&&!await dialog({title:'Загрузить облачную доску?',text:'Текущая локальная версия будет заменена. При необходимости сначала экспортируй её.',confirmText:'Загрузить'})){ready=false;msg('Облако не загружено — локальная копия сохранена');return}
-  boardId=rows[0].id;revision=rows[0].revision;applyDoc(rows[0].document);ready=true;msg('Доска загружена из облака');
- }else{boardId=null;revision=0;ready=true;msg('Новой доски в облаке нет — нажми «Сохранить в облако», чтобы перенести локальную');}
+  const remote=rows[0].document,local=JSON.stringify(data),remoteText=JSON.stringify(remote),base=localStorage.getItem(baselineKey());
+  boardId=rows[0].id;revision=rows[0].revision;
+  if(local===remoteText){rememberSync(remote);ready=true;msg('Сохранено в облаке');return}
+  if(!base||local===base){
+   applyDoc(remote);rememberSync(remote);ready=true;msg('Доска синхронизирована');return;
+  }
+  if(remoteText===base){ready=true;msg('Сохраняю локальные изменения…');scheduleCloudSave();return}
+  ready=false;msg('Локальная и облачная версии отличаются. Локальная сохранена — сначала экспортируй её.');return;
+ }else{boardId=null;revision=0;ready=true;msg('Создаю облачную копию…');scheduleCloudSave();}
 }
 saveBtn.onclick=()=>cloudSave().catch(e=>msg('Ошибка: '+e.message));
 loadBtn.onclick=()=>cloudLoad().catch(e=>msg('Ошибка: '+e.message));
