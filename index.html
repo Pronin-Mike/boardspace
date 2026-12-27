@@ -35,7 +35,7 @@ function mergeDoc(base,local,remote){
    const order=[...new Set([...lm.keys(),...rm.keys()])];return order.map(k=>merge(bm.get(k),lm.get(k),rm.get(k),path+'.'+k)).filter(n=>n!==undefined);
   }
   if(b&&l&&r&&!Array.isArray(b)&&!Array.isArray(l)&&!Array.isArray(r)&&typeof b==='object'&&typeof l==='object'&&typeof r==='object'){
-   const out={};for(const k of new Set([...Object.keys(b),...Object.keys(l),...Object.keys(r)])){const v=merge(b[k],l[k],r[k],path+'.'+k);if(v!==undefined)out[k]=v}return out;
+   const out={};for(const k of new Set([...Object.keys(b),...Object.keys(l),...Object.keys(r)])){const v=merge(b[k],l[k],r[k],path?path+'.'+k:k);if(v!==undefined)out[k]=v}return out;
   }
   conflicts.push(path);return l;
  }
