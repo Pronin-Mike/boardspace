@@ -24,24 +24,51 @@ async function cloudSave(){
   if(dirty!==version){msg('Есть новые изменения');clearTimeout(timer);timer=setTimeout(()=>cloudSave().catch(e=>msg('Ошибка: '+e.message)),1800)}else msg('Сохранено в облаке');
  }finally{saving=false}
 }
-async function cloudLoad(){
- if(!user)return;const e=epoch;msg('Загружаю…');
- const {data:rows,error}=await sb.from('boardspace_boards').select('id,document,revision').order('created_at').limit(1);
- if(error)throw error;if(e!==epoch)return;
- if(rows.length){
-  if(!validate(rows[0].document))throw Error('Некорректные данные в облаке');
-  const remote=rows[0].document,local=JSON.stringify(data),remoteText=JSON.stringify(remote),base=localStorage.getItem(baselineKey());
-  boardId=rows[0].id;revision=rows[0].revision;
-  if(local===remoteText){rememberSync(remote);ready=true;msg('Сохранено в облаке');return}
-  if(!base||local===base){
-   applyDoc(remote);rememberSync(remote);ready=true;msg('Доска синхронизирована');return;
+const same=(a,b)=>a===b||((a!==undefined&&b!==undefined)&&JSON.stringify(canonical(a))===JSON.stringify(canonical(b)));
+function canonical(v){if(Array.isArray(v))return v.map(canonical);if(v&&typeof v==='object')return Object.fromEntries(Object.keys(v).sort().map(k=>[k,canonical(v[k])]));return v}
+function mergeDoc(base,local,remote){
+ const conflicts=[];const key=(n)=>n.id||JSON.stringify([n.from,n.to]);
+ function merge(b,l,r,path){
+  if(same(l,r))return l;if(same(l,b))return r;if(same(r,b))return l;
+  if(path==='nodes'||path==='edges'){
+   const bm=new Map(b.map(n=>[key(n),n])),lm=new Map(l.map(n=>[key(n),n])),rm=new Map(r.map(n=>[key(n),n]));
+   const order=[...new Set([...lm.keys(),...rm.keys()])];return order.map(k=>merge(bm.get(k),lm.get(k),rm.get(k),path+'.'+k)).filter(n=>n!==undefined);
   }
-  if(remoteText===base){ready=true;msg('Сохраняю локальные изменения…');scheduleCloudSave();return}
-  ready=false;msg('Локальная и облачная версии отличаются. Локальная сохранена — сначала экспортируй её.');return;
- }else{boardId=null;revision=0;ready=true;msg('Создаю облачную копию…');scheduleCloudSave();}
+  if(b&&l&&r&&!Array.isArray(b)&&!Array.isArray(l)&&!Array.isArray(r)&&typeof b==='object'&&typeof l==='object'&&typeof r==='object'){
+   const out={};for(const k of new Set([...Object.keys(b),...Object.keys(l),...Object.keys(r)])){const v=merge(b[k],l[k],r[k],path+'.'+k);if(v!==undefined)out[k]=v}return out;
+  }
+  conflicts.push(path);return l;
+ }
+ return {doc:merge(base,local,remote,''),conflicts};
 }
+let loading=false,lastPoll=0,conflicted=false;
+async function cloudLoad(manual=false){
+ if(!user||loading||saving)return;const e=epoch;loading=true;if(manual)msg('Загружаю…');
+ try{
+  const {data:rows,error}=await sb.from('boardspace_boards').select('id,document,revision').order('created_at').limit(1);
+  if(error)throw error;if(e!==epoch)return;
+  if(!rows.length){boardId=null;revision=0;ready=true;msg('Создаю облачную копию…');scheduleCloudSave();return}
+  const row=rows[0];if(!validate(row.document))throw Error('Некорректные данные в облаке');
+  const remote=row.document,baseText=localStorage.getItem(baselineKey());let base=null;try{base=JSON.parse(baseText)}catch{}
+  boardId=row.id;
+  if(same(data,remote)){revision=row.revision;rememberSync(remote);ready=true;conflicted=false;msg('Сохранено в облаке');return}
+  if(!base){
+   if(data.nodes.length&&manual){const ok=await dialog({title:'Загрузить облачную доску?',text:'Локальная версия отличается. Сначала экспортируй её, если она нужна. Загрузка заменит локальную версию.',confirmText:'Загрузить'});if(!ok)return}
+   else if(data.nodes.length){ready=false;msg('Локальная версия отличается — нажми «Загрузить из облака».');return}
+   applyDoc(remote);revision=row.revision;rememberSync(remote);ready=true;conflicted=false;msg('Доска синхронизирована');return;
+  }
+  const result=mergeDoc(base,data,remote);
+  if(result.conflicts.length){ready=false;conflicted=true;msg('Конфликт изменений ('+result.conflicts.length+'). Экспортируй локальную доску — она не перезаписана.');return}
+  applyDoc(result.doc);revision=row.revision;rememberSync(remote);ready=true;conflicted=false;
+  if(!same(result.doc,remote)){msg('Объединены локальные и облачные изменения');scheduleCloudSave()}else msg('Доска синхронизирована');
+ }finally{loading=false;lastPoll=Date.now()}
+}
+function refreshCloud(manual=false){if(!user||loading||saving||conflicted&&!manual)return;cloudLoad(manual).catch(e=>msg('Ошибка: '+e.message))}
 saveBtn.onclick=()=>cloudSave().catch(e=>msg('Ошибка: '+e.message));
-loadBtn.onclick=()=>cloudLoad().catch(e=>msg('Ошибка: '+e.message));
+loadBtn.onclick=()=>refreshCloud(true);
+setInterval(()=>{if(!document.hidden)refreshCloud()},5000);
+window.addEventListener('focus',()=>refreshCloud());
+document.addEventListener('visibilitychange',()=>{if(!document.hidden)refreshCloud()});
 auth.onclick=async()=>{
  if(user){if(!await dialog({title:'Выйти из аккаунта?',confirmText:'Выйти'}))return;const {error}=await sb.auth.signOut();if(error)await dialog({title:'Ошибка',text:error.message});return}
  const email=await dialog({title:'Электронная почта',value:' '});if(!email)return;const password=await dialog({title:'Пароль',text:'Минимум 6 символов',value:' '});if(!password)return;
@@ -51,7 +78,7 @@ auth.onclick=async()=>{
 };
 async function setSession(session){
  const next=session?.user||null;if(next?.id===user?.id)return;
- epoch++;clearTimeout(timer);user=next;boardId=null;revision=0;ready=false;
+ epoch++;clearTimeout(timer);user=next;boardId=null;revision=0;ready=false;conflicted=false;
  auth.textContent=user?'Выйти':'Войти / регистрация';saveBtn.disabled=!user;loadBtn.disabled=!user;
  if(user){try{await cloudLoad()}catch(e){msg('Ошибка: '+e.message)}}else msg('Локальный режим');
 }
