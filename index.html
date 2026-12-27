@@ -19,7 +19,7 @@ async function cloudSave(){
   let res=boardId?await q.update({document:snapshot,revision:revision+1,updated_at:new Date().toISOString()}).eq('id',boardId).eq('revision',revision).select('id,revision'):await q.insert({owner_id:user.id,title:'NO MAN’S SKY — НАШ ЗАБЕГ',document:snapshot}).select('id,revision');
   if(res.error)throw res.error;
   if(e!==epoch)return;
-  if(!res.data?.length){ready=false;throw Error('Конфликт версий. Скопируй локальную доску через экспорт и загрузи облачную заново.')}
+  if(!res.data?.length){ready=false;conflicted=true;syncLoadLabel();throw Error('Конфликт версий. Нажми «Загрузить из облака», чтобы заменить локальную версию.')}
   boardId=res.data[0].id;revision=res.data[0].revision;rememberSync(snapshot);
   if(dirty!==version){msg('Есть новые изменения');clearTimeout(timer);timer=setTimeout(()=>cloudSave().catch(e=>msg('Ошибка: '+e.message)),1800)}else msg('Сохранено в облаке');
  }finally{saving=false}
@@ -42,6 +42,7 @@ function mergeDoc(base,local,remote){
  return {doc:merge(base,local,remote,''),conflicts};
 }
 let loading=false,lastPoll=0,conflicted=false;
+function syncLoadLabel(){loadBtn.textContent=conflicted?'Принудительно загрузить из облака':'Загрузить из облака';}
 async function cloudLoad(manual=false){
  if(!user||loading||saving)return;const e=epoch;loading=true;if(manual)msg('Загружаю…');
  try{
@@ -51,15 +52,16 @@ async function cloudLoad(manual=false){
   const row=rows[0];if(!validate(row.document))throw Error('Некорректные данные в облаке');
   const remote=row.document,baseText=localStorage.getItem(baselineKey());let base=null;try{base=JSON.parse(baseText)}catch{}
   boardId=row.id;
-  if(same(data,remote)){revision=row.revision;rememberSync(remote);ready=true;conflicted=false;msg('Сохранено в облаке');return}
+  if(manual&&conflicted){const ok=await dialog({title:'Принудительно загрузить из облака?',text:'Локальные несохранённые изменения будут безвозвратно заменены облачной версией. Облачная доска не изменится.',confirmText:'Загрузить и заменить'});if(!ok||e!==epoch)return;const fresh=await sb.from('boardspace_boards').select('document,revision').eq('id',row.id).single();if(fresh.error)throw fresh.error;if(e!==epoch)return;if(!validate(fresh.data.document))throw Error('Некорректные данные в облаке');clearTimeout(timer);applyDoc(fresh.data.document);revision=fresh.data.revision;rememberSync(fresh.data.document);ready=true;conflicted=false;syncLoadLabel();msg('Загружена облачная версия');return}
+  if(same(data,remote)){revision=row.revision;rememberSync(remote);ready=true;conflicted=false;syncLoadLabel();msg('Сохранено в облаке');return}
   if(!base){
-   if(data.nodes.length&&manual){const ok=await dialog({title:'Загрузить облачную доску?',text:'Локальная версия отличается. Сначала экспортируй её, если она нужна. Загрузка заменит локальную версию.',confirmText:'Загрузить'});if(!ok)return}
+   if(data.nodes.length&&manual){const ok=await dialog({title:'Загрузить облачную доску?',text:'Локальная версия отличается. Загрузка заменит локальную версию.',confirmText:'Загрузить'});if(!ok)return}
    else if(data.nodes.length){ready=false;msg('Локальная версия отличается — нажми «Загрузить из облака».');return}
-   applyDoc(remote);revision=row.revision;rememberSync(remote);ready=true;conflicted=false;msg('Доска синхронизирована');return;
+   applyDoc(remote);revision=row.revision;rememberSync(remote);ready=true;conflicted=false;syncLoadLabel();msg('Доска синхронизирована');return;
   }
   const result=mergeDoc(base,data,remote);
-  if(result.conflicts.length){ready=false;conflicted=true;msg('Конфликт изменений ('+result.conflicts.length+'). Экспортируй локальную доску — она не перезаписана.');return}
-  applyDoc(result.doc);revision=row.revision;rememberSync(remote);ready=true;conflicted=false;
+  if(result.conflicts.length){ready=false;conflicted=true;syncLoadLabel();msg('Конфликт изменений ('+result.conflicts.length+'). Можно принудительно загрузить облачную версию.');return}
+  applyDoc(result.doc);revision=row.revision;rememberSync(remote);ready=true;conflicted=false;syncLoadLabel();
   if(!same(result.doc,remote)){msg('Объединены локальные и облачные изменения');scheduleCloudSave()}else msg('Доска синхронизирована');
  }finally{loading=false;lastPoll=Date.now()}
 }
@@ -78,7 +80,7 @@ auth.onclick=async()=>{
 };
 async function setSession(session){
  const next=session?.user||null;if(next?.id===user?.id)return;
- epoch++;clearTimeout(timer);user=next;boardId=null;revision=0;ready=false;conflicted=false;
+ epoch++;clearTimeout(timer);user=next;boardId=null;revision=0;ready=false;conflicted=false;syncLoadLabel();
  auth.textContent=user?'Выйти':'Войти / регистрация';saveBtn.disabled=!user;loadBtn.disabled=!user;
  if(user){try{await cloudLoad()}catch(e){msg('Ошибка: '+e.message)}}else msg('Локальный режим');
 }
